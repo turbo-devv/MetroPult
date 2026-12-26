@@ -97,6 +97,21 @@ func TestLoopback(t *testing.T) {
 			e := newEngine(p, kb, "")
 			e.choose("demo")
 			e.start(openCapture, nil)
+			defer func() { // what the program itself has to say about a failure
+				if !t.Failed() {
+					return
+				}
+				e.mu.Lock()
+				for _, l := range e.log {
+					t.Log(l.Time, l.Text)
+				}
+				e.mu.Unlock()
+				x := e.snapshot()
+				t.Logf("fps %.1f frames %d bad %d lost %d links %+v", x.FPS, x.Frames, x.Bad, x.Lost, x.Links)
+				mu.Lock()
+				t.Log("changes", changes, "last", last)
+				mu.Unlock()
+			}()
 			i := b2i(c.udp)
 			wait(t, "the answer of the board", func() bool { return e.snapshot().Links[i].Board != "" })
 			wait(t, "moving needles", func() bool { mu.Lock(); defer mu.Unlock(); return changes > 15 })

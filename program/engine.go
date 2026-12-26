@@ -52,6 +52,10 @@ type LinkStatus struct {
 }
 
 type Engine struct {
+	open struct { // the links to the boards
+		sync.Mutex
+		l [2]Link
+	}
 	mu      sync.Mutex
 	p       Profile
 	gen     int // grows with every change of the profile
@@ -374,11 +378,6 @@ func later(a, b time.Time) time.Time {
 }
 
 // Sending --------------------------------------------------------------------------------
-var outLinks struct {
-	sync.Mutex
-	l [2]Link
-}
-
 func (e *Engine) sendLoop() {
 	seq := byte(0)
 	for !e.stopped() {
@@ -394,9 +393,9 @@ func (e *Engine) sendLoop() {
 		e.mu.Lock()
 		e.out = o
 		e.mu.Unlock()
-		outLinks.Lock()
-		ls := outLinks.l
-		outLinks.Unlock()
+		e.open.Lock()
+		ls := e.open.l
+		e.open.Unlock()
 		for i, l := range ls {
 			if l == nil {
 				continue
@@ -413,12 +412,12 @@ func (e *Engine) sendLoop() {
 }
 
 func (e *Engine) dropLink(i int, l Link, err error) {
-	outLinks.Lock()
-	mine := outLinks.l[i] == l
+	e.open.Lock()
+	mine := e.open.l[i] == l
 	if mine {
-		outLinks.l[i] = nil
+		e.open.l[i] = nil
 	}
-	outLinks.Unlock()
+	e.open.Unlock()
 	if !mine {
 		return
 	}
@@ -441,9 +440,9 @@ func (e *Engine) linkLoop(i int) {
 		if i == 1 {
 			on, k = p.UDPOn && p.Host != "", fmt.Sprint(p.Host, ":", p.UDPPort)
 		}
-		outLinks.Lock()
-		cur := outLinks.l[i]
-		outLinks.Unlock()
+		e.open.Lock()
+		cur := e.open.l[i]
+		e.open.Unlock()
 		if cur != nil && (!on || k != key) {
 			e.dropLink(i, cur, nil)
 			cur = nil
@@ -475,9 +474,9 @@ func (e *Engine) linkLoop(i int) {
 			continue
 		}
 		key = k
-		outLinks.Lock()
-		outLinks.l[i] = l
-		outLinks.Unlock()
+		e.open.Lock()
+		e.open.l[i] = l
+		e.open.Unlock()
 		e.mu.Lock()
 		e.links[i] = LinkStatus{On: true, OK: true, Text: "Открыто, жду ответа платы"}
 		e.mu.Unlock()
@@ -495,10 +494,10 @@ func (e *Engine) linkLoop(i int) {
 			}
 		}()
 	}
-	outLinks.Lock()
-	l := outLinks.l[i]
-	outLinks.l[i] = nil
-	outLinks.Unlock()
+	e.open.Lock()
+	l := e.open.l[i]
+	e.open.l[i] = nil
+	e.open.Unlock()
 	if l != nil {
 		l.Close()
 	}

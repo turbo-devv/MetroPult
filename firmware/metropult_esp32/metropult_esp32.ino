@@ -14,16 +14,16 @@ const uint16_t UDP_PORT = 4210;
 // Тогда в программе MetroPult выключите "Нажимать клавиши".
 #define HID_KEYS 0
 
-// Стрелки: тип и вывод. SERVO: сервопривод, PWM: вольтметр или миллиамперметр через резистор, NONE: нет.
-// lo и hi: крайние положения, для SERVO в микросекундах импульса, для PWM от 0 до 4095.
-enum { NONE, SERVO, PWM };
+// Стрелки: тип и вывод. SERVO: сервопривод, METER: вольтметр или миллиамперметр через резистор, NONE: нет.
+// lo и hi: крайние положения, для SERVO в микросекундах импульса, для METER от 0 до 4095.
+enum { NONE, SERVO, METER };
 struct GaugePin { byte type, pin; int lo, hi; };
 const GaugePin GAUGES[MP_GAUGES] = {
   {SERVO, 13, 600, 2400},   // 1: скорость
   {SERVO, 14, 600, 2400},   // 2: напорная магистраль
   {SERVO, 27, 600, 2400},   // 3: тормозная магистраль
   {SERVO, 26, 600, 2400},   // 4: тормозные цилиндры
-  {PWM, 25, 0, 4095},       // 5: ток
+  {METER, 25, 0, 4095},       // 5: ток
   {NONE, 0, 0, 0}, {NONE, 0, 0, 0}, {NONE, 0, 0, 0},
 };
 
@@ -83,7 +83,7 @@ void show(const MpData &d) {
     const GaugePin &g = GAUGES[i];
     long v = map(d.gauge[i], 0, 1000, g.lo, g.hi);
     if (g.type == SERVO) pwmWrite(i, g.pin, (uint32_t)v * 16384UL / 20000UL);   // 50 Hz: a period of 20000 us
-    if (g.type == PWM) pwmWrite(i, g.pin, v);
+    if (g.type == METER) pwmWrite(i, g.pin, v);
   }
   for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], MP_LAMP(d, i) ? HIGH : LOW);
   display.show(d.number);
@@ -94,7 +94,7 @@ void setup() {
   // on the ESP32 before core 3 two neighbouring channels share a timer: all gauges of a pair must then be of one type
   for (byte i = 0; i < MP_GAUGES; i++) {
     if (GAUGES[i].type == SERVO) pwmBegin(i, GAUGES[i].pin, 50, 14);
-    if (GAUGES[i].type == PWM) pwmBegin(i, GAUGES[i].pin, 5000, 12);
+    if (GAUGES[i].type == METER) pwmBegin(i, GAUGES[i].pin, 5000, 12);
   }
   for (byte i = 0; i < N_LAMPS; i++) pinMode(LAMPS[i], OUTPUT);
   contacts.begin(CONTACTS, MATRIX_ROWS, MATRIX_COLS);

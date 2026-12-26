@@ -10,12 +10,12 @@
 // Порт связи с программой. На Due: Serial это разъём Programming, SerialUSB это разъём Native.
 #define LINK Serial
 
-// Стрелки: тип и вывод. SERVO: сервопривод, PWM: вольтметр или миллиамперметр через резистор, NONE: нет.
-// lo и hi: крайние положения, для SERVO в микросекундах импульса, для PWM от 0 до 255.
+// Стрелки: тип и вывод. SERVO: сервопривод, METER: вольтметр или миллиамперметр через резистор, NONE: нет.
+// lo и hi: крайние положения, для SERVO в микросекундах импульса, для METER от 0 до 255.
 // Лампы 1, 2, 3...: светодиод через резистор на GND. Мощные лампы только через транзистор.
 // Контакты 0, 1, 2...: между выводом и GND, внешний резистор не нужен.
 // Цифровой указатель TM1637: выводы CLK и DIO, -1: нет.
-enum { NONE, SERVO, PWM };
+enum { NONE, SERVO, METER };
 struct GaugePin { byte type, pin; int lo, hi; };
 
 #if defined(ARDUINO_ARCH_SAM) || defined(__AVR_ATmega2560__)
@@ -26,10 +26,10 @@ const GaugePin GAUGES[MP_GAUGES] = {
   {SERVO, 3, 600, 2400},    // 2: напорная магистраль
   {SERVO, 4, 600, 2400},    // 3: тормозная магистраль
   {SERVO, 5, 600, 2400},    // 4: тормозные цилиндры
-  {PWM, 6, 0, 255},         // 5: ток двигателей
-  {PWM, 7, 0, 255},         // 6: контактный рельс
-  {PWM, 8, 0, 255},         // 7: батарея
-  {PWM, 9, 0, 255},         // 8
+  {METER, 6, 0, 255},         // 5: ток двигателей
+  {METER, 7, 0, 255},         // 6: контактный рельс
+  {METER, 8, 0, 255},         // 7: батарея
+  {METER, 9, 0, 255},         // 8
 };
 const byte LAMPS[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41};
 const byte CONTACTS[] = {A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
@@ -39,8 +39,8 @@ const int DISPLAY_CLK = 11, DISPLAY_DIO = 12;
 const GaugePin GAUGES[MP_GAUGES] = {
   {SERVO, 9, 600, 2400},    // 1: скорость
   {SERVO, 10, 600, 2400},   // 2: напорная магистраль
-  {PWM, 5, 0, 255},         // 3: тормозная магистраль
-  {PWM, 6, 0, 255},         // 4: тормозные цилиндры
+  {METER, 5, 0, 255},         // 3: тормозная магистраль
+  {METER, 6, 0, 255},         // 4: тормозные цилиндры
   {NONE, 0, 0, 0}, {NONE, 0, 0, 0}, {NONE, 0, 0, 0}, {NONE, 0, 0, 0},
 };
 const byte LAMPS[] = {2, 3, 4, 7, 8};
@@ -79,7 +79,7 @@ void show(const MpData &d) {
     const GaugePin &g = GAUGES[i];
     int v = map(d.gauge[i], 0, 1000, g.lo, g.hi);
     if (g.type == SERVO) servos[i].writeMicroseconds(v);
-    if (g.type == PWM) analogWrite(g.pin, v);
+    if (g.type == METER) analogWrite(g.pin, v);
   }
   for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], MP_LAMP(d, i) ? HIGH : LOW);
   display.show(d.number);
@@ -89,7 +89,7 @@ void setup() {
   LINK.begin(115200);
   for (byte i = 0; i < MP_GAUGES; i++) {
     if (GAUGES[i].type == SERVO) servos[i].attach(GAUGES[i].pin);
-    if (GAUGES[i].type == PWM) pinMode(GAUGES[i].pin, OUTPUT);
+    if (GAUGES[i].type == METER) pinMode(GAUGES[i].pin, OUTPUT);
   }
   for (byte i = 0; i < N_LAMPS; i++) pinMode(LAMPS[i], OUTPUT);
   contacts.begin(CONTACTS, MATRIX_ROWS, MATRIX_COLS);
