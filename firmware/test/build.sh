@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Compiles both sketches for this computer with stand-ins (stubs/), in every variant. Output folder: $1
 set -e
-cd ${0:A:h}; O=${1:?folder}; rm -f $O/host_*
+cd ${0:A:h}; O=${1:?folder}; rm -f $O/host_*(N)
 c() { local out=$1 dir=$2; shift 2; clang++ -std=c++17 -Wall -Wno-deprecated-declarations -Wno-unused-function -Istubs -I../$dir -DSKETCH="\"../$dir/$dir.ino\"" -x c++ "$@" host.cpp -o $O/$out }
 c host_arduino metropult_arduino &
 sed 's/WIFI_NAME = ""/WIFI_NAME = "test"/' ../metropult_esp32/metropult_esp32.ino > $O/esp32_wifi.ino
