@@ -105,3 +105,7 @@ arduino-cli compile -b arduino:avr:uno firmware/metropult_arduino
 ```
 
 GitHub собирает и проверяет всё сам при каждом изменении. Новый выпуск: метка вида `v1.2`.
+
+## Лицензия
+
+MIT, текст в файле [LICENSE](LICENSE).
