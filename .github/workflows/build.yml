@@ -1,0 +1,72 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apps:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: program/go.mod, cache: false }
+      - name: Tests with both sketches
+        run: |
+          mkdir -p "$RUNNER_TEMP/fw" && zsh firmware/test/build.sh "$RUNNER_TEMP/fw"
+          cd program && METROPULT_FW="$RUNNER_TEMP/fw" go test -v .
+      - name: Build
+        env: { VERSION: "${{ github.ref_type == 'tag' && github.ref_name || '1.1' }}" }
+        run: |
+          zsh program/build.sh
+          mkdir out && cd program/dist
+          ditto -c -k --keepParent MetroPult.app ../../out/MetroPult-macOS.zip
+          cp MetroPult.exe ../../out/MetroPult-Windows-x64.exe
+          cp MetroPult-arm64.exe ../../out/MetroPult-Windows-arm64.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: MetroPult, path: out }
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: program/go.mod, cache: false }
+      - run: go vet .
+        working-directory: program
+      - run: go test -v .
+        working-directory: program
+        env: { METROPULT_SCREEN: "1" }
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Arduino
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          arduino-cli lib install Servo Keyboard
+          for b in uno nano mega leonardo micro; do arduino-cli compile -b arduino:avr:$b firmware/metropult_arduino; done
+          mkdir -p hid && cp -r firmware/metropult_arduino firmware/metropult_esp32 hid/
+          sed -i 's/HID_KEYS 0/HID_KEYS 1/' hid/*/*.ino
+          for b in leonardo micro; do arduino-cli compile -b arduino:avr:$b hid/metropult_arduino; done
+      - name: ESP32
+        run: |
+          export ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          for b in esp32 esp32s2 esp32s3 esp32c3; do arduino-cli compile -b esp32:esp32:$b firmware/metropult_esp32; done
+          for b in esp32s2 esp32s3; do arduino-cli compile -b esp32:esp32:$b:USBMode=default hid/metropult_esp32 || arduino-cli compile -b esp32:esp32:$b hid/metropult_esp32; done
+  release:
+    if: github.ref_type == 'tag'
+    needs: [apps, windows, firmware]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: MetroPult }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "MetroPult $GITHUB_REF_NAME" --generate-notes MetroPult-*
