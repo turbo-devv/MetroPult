@@ -164,7 +164,7 @@ func TestStoreNames(t *testing.T) {
 	if err := st.save(p); err != nil {
 		t.Fatal(err)
 	}
-	if q, err := st.load("Мой пульт"); err != nil || q.Inputs[0].Key != "4" || len(st.list()) != 1 {
+	if q, err := st.load("Мой пульт"); err != nil || q.Inputs[0].ID != "KV" || len(st.list()) != 1 {
 		t.Error(q, err)
 	}
 }

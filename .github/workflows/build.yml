@@ -19,7 +19,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fw" && zsh firmware/test/build.sh "$RUNNER_TEMP/fw"
           cd program && METROPULT_FW="$RUNNER_TEMP/fw" go test -v .
       - name: Build
-        env: { VERSION: "${{ github.ref_type == 'tag' && github.ref_name || '1.0' }}" }
+        env: { VERSION: "${{ github.ref_type == 'tag' && github.ref_name || '1.1' }}" }
         run: |
           zsh program/build.sh
           mkdir out && cd program/dist
@@ -53,6 +53,13 @@ jobs:
           mkdir -p hid && cp -r firmware/metropult_arduino firmware/metropult_esp32 hid/
           sed -i 's/HID_KEYS 0/HID_KEYS 1/' hid/*/*.ino
           for b in leonardo micro; do arduino-cli compile -b arduino:avr:$b hid/metropult_arduino; done
+      - name: Arduino Due
+        run: |
+          arduino-cli core install arduino:sam
+          arduino-cli compile -b arduino:sam:arduino_due_x_dbg firmware/metropult_arduino
+          sed -i 's/define LINK Serial$/define LINK SerialUSB/' hid/metropult_arduino/metropult_arduino.ino
+          grep -q 'LINK SerialUSB' hid/metropult_arduino/metropult_arduino.ino
+          arduino-cli compile -b arduino:sam:arduino_due_x hid/metropult_arduino
       - name: ESP32
         run: |
           export ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS=https://espressif.github.io/arduino-esp32/package_esp32_index.json

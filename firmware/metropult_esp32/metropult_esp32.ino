@@ -33,22 +33,27 @@ const byte LAMPS[] = {4, 5, 18, 19, 23};
 // Контакты 0, 1, 2...: между выводом и GND, внешний резистор не нужен. Выводы 34-39 обычной ESP32 не подходят.
 const byte CONTACTS[] = {15, 16, 17, 32, 33};
 
+// Матрица, если выводов не хватает: ряды и столбцы. 8 рядов и 8 столбцов это 64 контакта на 16 выводах.
+// У каждого контакта матрицы свой диод 1N4148, полоской к ряду. Номера матрицы идут после обычных контактов.
+const byte MATRIX_ROWS[] = {};
+const byte MATRIX_COLS[] = {};
+
 // Цифровой указатель TM1637: выводы CLK и DIO, -1: нет.
 const int DISPLAY_CLK = 21, DISPLAY_DIO = 22;
 
-const byte N_LAMPS = sizeof(LAMPS), N_CONTACTS = sizeof(CONTACTS);
+const byte N_LAMPS = sizeof(LAMPS), N_CONTACTS = sizeof(CONTACTS) + sizeof(MATRIX_ROWS) * sizeof(MATRIX_COLS);
 
 #if HID_KEYS
 #include <USB.h>
 #include <USBHIDKeyboard.h>
 USBHIDKeyboard Keyboard;
-// Клавиша каждого контакта. hold: держать, пока контакт замкнут, иначе одно короткое нажатие.
+// Клавиша каждого контакта. hold: держать, пока контакт замкнут, иначе одно короткое нажатие. 0: контакт без клавиши.
 struct KeyOf { uint8_t key; bool hold; };
 const KeyOf KEYS[N_CONTACTS] = {{'4', false}, {'1', false}, {'2', false}, {' ', true}, {'l', true}};
 #endif
 
 MpReader usb, net;
-MpContacts<N_CONTACTS> contacts;
+MpContacts<sizeof(CONTACTS), sizeof(MATRIX_ROWS), sizeof(MATRIX_COLS)> contacts;
 MpDisplay display;
 WiFiUDP udp;
 IPAddress peer;
@@ -80,7 +85,7 @@ void show(const MpData &d) {
     if (g.type == SERVO) pwmWrite(i, g.pin, (uint32_t)v * 16384UL / 20000UL);   // 50 Hz: a period of 20000 us
     if (g.type == PWM) pwmWrite(i, g.pin, v);
   }
-  for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], d.lamps >> i & 1);
+  for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], MP_LAMP(d, i) ? HIGH : LOW);
   display.show(d.number);
 }
 
@@ -92,7 +97,7 @@ void setup() {
     if (GAUGES[i].type == PWM) pwmBegin(i, GAUGES[i].pin, 5000, 12);
   }
   for (byte i = 0; i < N_LAMPS; i++) pinMode(LAMPS[i], OUTPUT);
-  contacts.begin(CONTACTS);
+  contacts.begin(CONTACTS, MATRIX_ROWS, MATRIX_COLS);
   display.begin(DISPLAY_CLK, DISPLAY_DIO);
 #if HID_KEYS
   Keyboard.begin();
@@ -158,11 +163,12 @@ void loop() {
     show(usb.data);
   }
 #if HID_KEYS
-  uint32_t was = contacts.state;
+  static bool was[N_CONTACTS + 1];
   if (contacts.step(now)) {
     for (byte i = 0; i < N_CONTACTS; i++) {
-      if (((was ^ contacts.state) >> i & 1) == 0) continue;
-      bool closed = contacts.state >> i & 1;
+      bool closed = contacts.closed(i);
+      if (closed == was[i] || !KEYS[i].key) continue;
+      was[i] = closed;
       if (KEYS[i].hold) {
         if (closed) Keyboard.press(KEYS[i].key); else Keyboard.release(KEYS[i].key);
       } else if (closed) {
@@ -175,7 +181,7 @@ void loop() {
 #else
   if (contacts.step(now) || now - lastReport >= 250) {
     lastReport = now;
-    char out[24];
+    char out[MP_LINE];
     contacts.report(out);
     Serial.print(out);
     sendUdp(out);

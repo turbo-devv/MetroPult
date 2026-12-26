@@ -27,7 +27,7 @@ func (k *fakeKeys) take() string {
 
 func wait(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for i := 0; i < 400; i++ {
+	for i := 0; i < 1000; i++ {
 		if ok() {
 			return
 		}
@@ -45,12 +45,20 @@ func TestLoopback(t *testing.T) {
 		name, exe string
 		udp       bool
 		pin       int
-	}{{"serial, Arduino sketch", "host_arduino", false, 54}, {"UDP, ESP32 sketch", "host_esp32", true, 15}} {
+		first     int // the number of its contact
+		dark      string
+	}{
+		{"serial, Arduino sketch", "host_arduino", false, 54, 0, "G 600 600 0 0 -1 -1 -1 -1 L 00000"},
+		{"serial, Due sketch", "host_due", false, 56, 2, "G 600 600 600 600 0 0 0 0 L 00000000000000000000"},
+		{"serial, matrix", "host_matrix", false, 100, 6, "G 600 600 0 0 -1 -1 -1 -1 L 00000"},
+		{"UDP, ESP32 sketch", "host_esp32", true, 15, 0, "G 491 491 491 491 0 -1 -1 -1 L 00000"}} {
 		t.Run(c.name, func(t *testing.T) {
 			p := defaultProfile()
 			p.KeysOn = true
-			p.Inputs = []Input{{N: 0, Action: "hold", Key: "Space"}, {N: 1, Action: "tap", Key: "4"}}
+			p.Inputs = []Input{{N: c.first, Action: "hold", Key: "Space"}, {N: c.first + 1, Action: "tap", Key: "4"}, {N: c.first + 2, Action: "follow", ID: "VUD1Toggle"}}
 			var args []string
+			var files []*os.File
+			t.Parallel()
 			env := os.Environ()
 			if c.udp {
 				p.UDPOn, p.Host, p.UDPPort = true, "127.0.0.1", 42107
@@ -65,11 +73,10 @@ func TestLoopback(t *testing.T) {
 				defer os.NewFile(uintptr(sl), "slave").Close()
 				p.SerialOn, p.Port = true, name
 				args = []string{"/dev/fd/3"}
-				cmdFiles = []*os.File{mf}
+				files = []*os.File{mf}
 			}
 			cmd := exec.Command(filepath.Join(fw, c.exe), args...)
-			cmd.Env, cmd.ExtraFiles, cmd.Stderr = env, cmdFiles, os.Stderr
-			cmdFiles = nil
+			cmd.Env, cmd.ExtraFiles, cmd.Stderr = env, files, os.Stderr
 			in, _ := cmd.StdinPipe()
 			out, _ := cmd.StdoutPipe()
 			if err := cmd.Start(); err != nil {
@@ -117,6 +124,34 @@ func TestLoopback(t *testing.T) {
 			if got := kb.take(); got != "4true 4false" {
 				t.Error("tap:", got)
 			}
+			// a switch of the cab: the code for on, then for off
+			for _, x := range []struct {
+				word string
+				op   int
+			}{{"press", opOn}, {"release", opOff}} {
+				io.WriteString(in, fmt.Sprintf("%s %d\n", x.word, c.pin+2))
+				want := typed(command{id: "VUD1Toggle", op: x.op})
+				got := ""
+				wait(t, "the code of the switch", func() bool {
+					got += kb.take() + " "
+					return strings.Contains(strings.Join(strings.Fields(got), " "), want)
+				})
+				time.Sleep(50 * time.Millisecond)
+			}
+			// the demo confirms nothing: the program repeats the state and gives up
+			wait(t, "giving up", func() bool {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				n := 0
+				for _, l := range e.log {
+					if strings.Contains(l.Text, "не подтвердила") {
+						n++
+					}
+				}
+				return n > 0 && len(e.cmds) == 0
+			})
+			time.Sleep(3 * time.Second)
+			kb.take()
 			// another window in front: the held key goes up, new ones are not pressed
 			io.WriteString(in, fmt.Sprintf("press %d\n", c.pin))
 			wait(t, "key down", func() bool { return kb.take() == "Spacetrue" })
@@ -135,13 +170,10 @@ func TestLoopback(t *testing.T) {
 			}
 			// the program goes: the desk is dark after a second
 			e.stop()
-			dark := map[bool]string{false: "G 600 600 0 0 -1 -1 -1 -1 L 00000", true: "G 491 491 491 491 0 -1 -1 -1 L 00000"}[c.udp]
-			wait(t, "a dark desk", func() bool { mu.Lock(); defer mu.Unlock(); return last == dark })
+			wait(t, "a dark desk", func() bool { mu.Lock(); defer mu.Unlock(); return last == c.dark })
 		})
 	}
 }
-
-var cmdFiles []*os.File
 
 func b2i(b bool) int {
 	if b {

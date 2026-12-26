@@ -14,13 +14,13 @@
 typedef uint8_t byte;
 enum { LOW, HIGH };
 enum { INPUT, OUTPUT, INPUT_PULLUP };
-enum { A0 = 54, A1, A2, A3, A4, A5 };
+enum { A0 = 54, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11 };
 #define constrain(x, a, b) ((x) < (a) ? (a) : (x) > (b) ? (b) : (x))
-extern int pinLevel[80], analogLevel[80];
+extern int pinLevel[80], analogLevel[80], pinModes[80];
 inline unsigned long millis() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000UL + t.tv_nsec / 1000000; }
 inline void delay(int ms) { usleep(ms * 1000); }
 inline void delayMicroseconds(int) {}
-inline void pinMode(int, int) {}
+inline void pinMode(int p, int m) { pinModes[p] = m; }
 inline void digitalWrite(int p, int v) { pinLevel[p] = v; }
 inline void analogWrite(int p, int v) { analogLevel[p] = v; }
 int digitalRead(int p);

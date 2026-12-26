@@ -2,15 +2,19 @@
 -- A client cannot reach the player's own computer, so the state of the cab is drawn: a magenta frame in a corner of the
 -- screen, inside it 32 x 12 black and white cells = 48 bytes. The desktop program MetroPult reads the picture.
 -- Bytes (little endian), version 1:
---   0 'M'  1 version  2 flags (1 in the cab, 2 test pattern, 4 limit known, 8 doors per car known)  3 frame counter
+--   0 'M'  1 version  2 flags (1 in the cab, 2 test pattern, 4 limit known, 8 doors per car known, 16 the player types,
+--   32 takes commands)  3 frame counter
 --   4 u16 speed x10 km/h   6 u8 limit   7 u8 next limit (255 unknown)   8 u8 ARS code (255 unknown)
 --   9 i8 controller   10 i8 reverser   11 u8 driver's crane 1-5   12 u16 НМ x100   14 u16 ТМ x100   16 u16 ТЦ x100 (atm)
 --   18 i16 motor current, A   20 u16 contact rail, V   22 u8 battery, V   23 u8 rheostat position
 --   24 8 bytes of lamps, bit n = LAMPS[n + 1], from bit 32 on STATES   32 u16 open doors left, 34 right (bit = car)
---   36 u8 cars (0 unknown)   37 u8 glow of the lamp РП, %   38-45 zero   46 u16 CRC-16/CCITT-FALSE of bytes 0-45
+--   36 u8 cars (0 unknown)   37 u8 glow of the lamp РП, %   38 u8 commands taken so far
+--   39 u8 answer to the last one   40-45 two controls of the cab: u16 hash of the id, u8 kind * 32 + position   46 u16 CRC-16/CCITT-FALSE of bytes 0-45
 -- A cell is a bit, the highest bit of a byte first, rows from the top, white = 1.
+-- The way back: the program types a command with keys the game does not use (see Commands).
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local Settings = require(script.Parent.Settings)
 
@@ -56,7 +60,8 @@ local function setBit(b: buffer, at: number, n: number)
 end
 
 -- s: the cab state of the server (Systems81717 CabState), nil when not in a cab
-function Telemetry.Encode(s: any, counter: number, test: boolean?): buffer
+-- desk: {typing, taken, answer, list = up to two {hash, kind, pos}}
+function Telemetry.Encode(s: any, counter: number, test: boolean?, desk: any?): buffer
 	local b = buffer.create(BYTES)
 	buffer.writeu8(b, 0, 0x4D)
 	buffer.writeu8(b, 1, VERSION)
@@ -130,6 +135,15 @@ function Telemetry.Encode(s: any, counter: number, test: boolean?): buffer
 		end
 		buffer.writeu8(b, 37, int(s.w18, 100, 0, 100))
 	end
+	if desk then
+		flags += 32 + (desk.typing and 16 or 0)
+		buffer.writeu8(b, 38, desk.taken % 256)
+		buffer.writeu8(b, 39, desk.answer)
+		for i, c in desk.list do
+			buffer.writeu16(b, 37 + i * 3, c[1])
+			buffer.writeu8(b, 39 + i * 3, c[2] * 32 + math.clamp(c[3], 0, 31))
+		end
+	end
 	buffer.writeu8(b, 2, flags)
 	buffer.writeu16(b, 46, Telemetry.Crc(b, 46))
 	return b
@@ -148,6 +162,265 @@ function Telemetry.Pattern(t: number): any
 	return s
 end
 
+-- Commands -------------------------------------------------------------------------------
+-- Keypad * starts a command, then ten octal digits typed with the keys H J K U Y B M X (0-7):
+--   6 digits: hash of the control (16 bits) * 4 + the two high bits of the argument   1 digit: operation
+--   1 digit: the low bits of the argument   2 digits: the low 6 bits of the CRC of the first eight digits
+-- Operations: 0 let go, 1 press, 2 off, 3 on, 4 flip, 5 step up, 6 step down, 7 set the position (argument).
+-- The hash: h = 7, then h = (h * HASH + byte) % 65521 for every byte of the id. Handles: KV (position + 3), REV (position + 1), CRANE (1-5).
+local START = Enum.KeyCode.KeypadMultiply
+local DIGIT = {
+	[Enum.KeyCode.H] = 0, [Enum.KeyCode.J] = 1, [Enum.KeyCode.K] = 2, [Enum.KeyCode.U] = 3,
+	[Enum.KeyCode.Y] = 4, [Enum.KeyCode.B] = 5, [Enum.KeyCode.M] = 6, [Enum.KeyCode.X] = 7,
+}
+local OK, UNKNOWN, DAMAGED, REFUSED = 0, 1, 2, 3
+local KIND = { button = 1, toggle = 2, breaker = 3, rotary = 4, multi = 5, handle = 6 }
+local HANDLES = { "KV", "REV", "CRANE" }
+
+local Cab: any
+local desk = { typing = false, taken = 0, answer = OK, list = {} :: any }
+local digits: { number }? = nil
+local down = {} -- [control] = true: pressed by a command
+local byHash, order, seen, builtFrom = {}, {}, {}, false :: any
+local nextShown = 0
+
+local HASH = 91 -- chosen so that no two controls of any cab meet
+local hashes = {}
+function Telemetry.Hash(id: string): number
+	local h = hashes[id]
+	if not h then
+		h = 7
+		for _, v in { string.byte(id, 1, -1) } do
+			h = (h * HASH + v) % 65521
+		end
+		hashes[id] = h
+	end
+	return h
+end
+
+local NONE = {}
+-- the controls of the cab the player sits in
+local function lookAtCab()
+	-- a Client.Cab without Controls gives the handles only
+	local controls = Cab.active and (if Cab.Controls then Cab.Controls() else NONE)
+	if controls == builtFrom then
+		return
+	end
+	builtFrom = controls
+	table.clear(byHash)
+	table.clear(order)
+	table.clear(seen)
+	table.clear(down)
+	if not controls then
+		return
+	end
+	for _, id in HANDLES do
+		byHash[Telemetry.Hash(id)] = { id = id, kind = "handle" }
+	end
+	for _, c in controls do
+		local h = Telemetry.Hash(c.id)
+		-- two controls of one circuit: the working one goes before a picture
+		if KIND[c.kind] and c.kind ~= "handle" and not c.glass and (not byHash[h] or byHash[h].localOnly and not c.localOnly) then
+			byHash[h] = c
+		end
+	end
+	for h in byHash do
+		table.insert(order, h)
+	end
+	table.sort(order)
+	nextShown = 0
+end
+
+local function position(c): number
+	local s = Cab.state
+	if c.kind == "handle" then
+		if c.id == "KV" then
+			return num(s and s.kv) + 3
+		elseif c.id == "REV" then
+			return num(s and s.rev) + 1
+		end
+		return num(s and s.valve)
+	end
+	local v = Cab.PosOf(c)
+	return if typeof(v) == "number" then v else v and 1 or 0
+end
+
+local turn = 0 -- a newer order for the reverser stops the older one
+local function handle(id: string, op: number, arg: number): number
+	local s = Cab.state
+	local step = op == 5 and 1 or op == 6 and -1 or nil
+	if id == "KV" then
+		if step then
+			Cab.Send("kv", step)
+		elseif op == 7 then
+			Cab.Send("kvset", math.clamp(arg - 3, -3, 3))
+		else
+			return REFUSED
+		end
+	elseif id == "CRANE" then
+		if step then
+			Cab.Send("valvestep", step)
+		elseif op == 7 then
+			Cab.Send("valve", math.clamp(arg, 1, 5))
+		else
+			return REFUSED
+		end
+	elseif step then
+		Cab.Send("rev", step)
+	elseif op == 7 then
+		-- one position at a time, the interlock with the controller stays on the server
+		turn += 1
+		local mine, to = turn, math.clamp(arg - 1, -1, 1)
+		task.spawn(function()
+			for _ = 1, 6 do
+				s = Cab.state
+				if mine ~= turn or not Cab.active or not s or s.rev == to then
+					return
+				end
+				Cab.Send("rev", s.rev < to and 1 or -1)
+				task.wait(0.4)
+			end
+		end)
+	else
+		return REFUSED
+	end
+	return OK
+end
+
+local function letGo()
+	for c in down do
+		Cab.Use(c, 1, false)
+	end
+	table.clear(down)
+end
+
+function Telemetry.Do(hash: number, op: number, arg: number): number
+	lookAtCab()
+	local c = byHash[hash]
+	if not c then
+		return UNKNOWN
+	end
+	if c.kind == "handle" then
+		return handle(c.id, op, arg)
+	end
+	if c.kind == "button" then
+		if op == 1 or op == 3 then
+			if not down[c] then
+				down[c] = true
+				Cab.Use(c, 1, true)
+			end
+		elseif op == 0 or op == 2 then
+			if down[c] then
+				down[c] = nil
+				Cab.Use(c, 1, false)
+			end
+		else
+			return REFUSED
+		end
+		return OK
+	end
+	if c.kind == "multi" then
+		if op == 5 or op == 6 then
+			Cab.Use(c, op == 5 and 1 or -1, true)
+		elseif op == 7 or op == 2 or op == 3 then
+			local to = op == 7 and arg or op == 3 and 1 or 0
+			for _ = 1, 32 do
+				local at = position(c)
+				if at == to then
+					break
+				end
+				Cab.Use(c, at < to and 1 or -1, true)
+				if position(c) == at then
+					return REFUSED
+				end
+			end
+		elseif op == 0 then
+			Cab.Use(c, 1, false) -- a sprung position falls back
+		else
+			return REFUSED
+		end
+		return OK
+	end
+	local want = op == 1 or op == 3 or op == 7 and arg > 0
+	if op == 4 or want ~= (position(c) > 0) and op ~= 5 and op ~= 6 then
+		Cab.Use(c, 1, true)
+		Cab.Use(c, 1, false)
+	end
+	return (op == 5 or op == 6) and REFUSED or OK
+end
+
+local function onKey(input: InputObject)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+	if input.KeyCode == START then
+		digits = {}
+		return
+	end
+	local d = DIGIT[input.KeyCode]
+	local list = digits
+	if not list then
+		return
+	end
+	if not d then
+		return -- the player's own key
+	end
+	table.insert(list, d)
+	if #list < 10 then
+		return
+	end
+	digits = nil
+	if not Cab.active or Cab.typing() then
+		return
+	end
+	local b = buffer.create(8)
+	local n = 0
+	for i = 1, 8 do
+		buffer.writeu8(b, i - 1, list[i])
+		if i <= 6 then
+			n = n * 8 + list[i]
+		end
+	end
+	if bit32.band(Telemetry.Crc(b, 8), 63) ~= list[9] * 8 + list[10] then
+		desk.answer = DAMAGED
+	else
+		desk.answer = Telemetry.Do(n // 4, list[7], n % 4 * 8 + list[8])
+	end
+	desk.taken += 1
+end
+
+-- two controls a frame: first those that have moved, then the next ones of the round
+local function choose()
+	lookAtCab()
+	desk.typing = Cab.typing()
+	desk.list = {}
+	if not Cab.active then
+		return
+	end
+	local taken = {}
+	local function add(h: number, p: number)
+		taken[h] = true
+		seen[h] = p
+		table.insert(desk.list, { h, KIND[byHash[h].kind], p })
+	end
+	for _, h in order do
+		local p = position(byHash[h])
+		if seen[h] ~= nil and seen[h] ~= p and #desk.list < 2 then
+			add(h, p)
+		end
+	end
+	for _ = 1, #order do
+		if #desk.list == 2 then
+			break
+		end
+		nextShown = nextShown % #order + 1
+		local h = order[nextShown]
+		if not taken[h] then
+			add(h, position(byHash[h]))
+		end
+	end
+end
+
 -- Drawing ------------------------------------------------------------------------------
 -- corners: 1 bottom right, 2 bottom left (above the arrow button), 3 middle right (the player list of Roblox lies at the top right), 4 top left
 local CORNERS = {
@@ -163,12 +436,20 @@ local gui: ScreenGui?
 local cells: { Frame } = {}
 local shown: { boolean } = {}
 local loop: RBXScriptConnection?
+local keys: { RBXScriptConnection } = {}
 local counter = 0
 
 local function hide()
 	if loop then
 		loop:Disconnect()
 		loop = nil
+	end
+	for _, c in keys do
+		c:Disconnect()
+	end
+	table.clear(keys)
+	if Cab then
+		letGo()
 	end
 	if gui then
 		gui:Destroy()
@@ -224,7 +505,10 @@ local function show()
 	end
 	gui = g
 	g.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-	local Cab = require(script.Parent.Cab)
+	Cab = require(script.Parent.Cab)
+	digits, builtFrom = nil, false
+	table.insert(keys, UserInputService.InputBegan:Connect(onKey))
+	table.insert(keys, UserInputService.WindowFocusReleased:Connect(letGo))
 	local acc = math.huge
 	loop = RunService.Heartbeat:Connect(function(dt)
 		acc += dt
@@ -239,7 +523,8 @@ local function show()
 		else
 			s = Cab.active and Cab.state or nil
 		end
-		draw(Telemetry.Encode(s, counter, Telemetry.test))
+		choose()
+		draw(Telemetry.Encode(s, counter, Telemetry.test, desk))
 	end)
 end
 

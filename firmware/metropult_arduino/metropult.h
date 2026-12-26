@@ -5,10 +5,14 @@
 
 #define MP_GAUGES 8
 #define MP_BLANK 32767
+#define MP_LINE 44   // the longest line of the board
+
+#define MP_LAMP(d, i) ((i) < 32 ? (d).lamps >> (i) & 1 : (d).lamps2 >> ((i) - 32) & 1)
 
 struct MpData {
   int gauge[MP_GAUGES];   // 0-1000
   uint32_t lamps;         // bit 0 = lamp 1
+  uint32_t lamps2;        // lamps 33-64
   int number;             // MP_BLANK = dark
 };
 
@@ -19,7 +23,7 @@ class MpReader {
   MpReader() { clear(); }
   void clear() {
     for (byte i = 0; i < MP_GAUGES; i++) data.gauge[i] = 0;
-    data.lamps = 0;
+    data.lamps = data.lamps2 = 0;
     data.number = MP_BLANK;
   }
   char feed(char c) {
@@ -61,6 +65,8 @@ class MpReader {
     p = strchr(p + 1, ',');
     if (!p) return 0;
     d.number = atoi(p + 1);
+    p = strchr(p + 1, ',');   // only when the profile has more than 32 lamps
+    d.lamps2 = p ? strtoul(p + 1, NULL, 16) : 0;
     data = d;
     return 'P';
   }
@@ -80,39 +86,55 @@ inline void mpSeal(char *out, const char *body) {
   *o = 0;
 }
 
-// Contacts between a pin and GND. step() returns true when some contact changed; state: bit 0 = contact 0, 1 = closed.
-template <byte COUNT>
+// Contacts: PINS of them between a pin and GND, then ROWS x COLS of a matrix (row by row), 128 at most. A closed contact of
+// the matrix joins its row with its column, each through its own diode: anode to the column, cathode to the row.
+// step() returns true when some contact changed.
+template <byte PINS, byte ROWS, byte COLS>
 class MpContacts {
  public:
-  uint32_t state = 0;
-  void begin(const byte *pins) {
+  static const byte COUNT = PINS + ROWS * COLS;
+  static_assert(PINS + ROWS * COLS <= 128, "128 contacts at most");
+  void begin(const byte *pins, const byte *rowPins, const byte *colPins) {
     p = pins;
-    for (byte i = 0; i < COUNT; i++) { pinMode(p[i], INPUT_PULLUP); since[i] = 0; }
+    r = rowPins;
+    c = colPins;
+    for (byte i = 0; i < PINS; i++) pinMode(p[i], INPUT_PULLUP);
+    for (byte i = 0; i < ROWS; i++) pinMode(r[i], INPUT);
+    for (byte i = 0; i < COLS; i++) pinMode(c[i], INPUT_PULLUP);
   }
+  bool closed(byte i) const { return state[i >> 3] >> (i & 7) & 1; }
   bool step(unsigned long now) {
     bool changed = false;
-    for (byte i = 0; i < COUNT; i++) {
-      bool closed = digitalRead(p[i]) == LOW;
-      if (closed == (bool)(state >> i & 1)) { since[i] = now; continue; }
-      if (now - since[i] >= 15) {
-        state ^= (uint32_t)1 << i;
-        since[i] = now;
-        changed = true;
-      }
+    for (byte i = 0; i < PINS; i++) changed |= look(i, digitalRead(p[i]) == LOW, now);
+    for (byte y = 0; y < ROWS; y++) {
+      pinMode(r[y], OUTPUT);
+      digitalWrite(r[y], LOW);
+      delayMicroseconds(5);
+      for (byte x = 0; x < COLS; x++) changed |= look(PINS + y * COLS + x, digitalRead(c[x]) == LOW, now);
+      pinMode(r[y], INPUT);
     }
     return changed;
   }
-  void report(char *out) {
+  void report(char *out) {   // out: MP_LINE bytes
     static const char H[] = "0123456789ABCDEF";
-    char body[12] = "S,";
-    for (byte i = 0; i < 8; i++) body[2 + i] = H[state >> (28 - 4 * i) & 15];
-    body[10] = 0;
+    char body[MP_LINE - 5] = "S,";
+    char *o = body + 2;
+    for (byte i = sizeof(state); i--;) { *o++ = H[state[i] >> 4]; *o++ = H[state[i] & 15]; }
+    *o = 0;
     mpSeal(out, body);
   }
 
  private:
-  const byte *p = NULL;
-  unsigned long since[COUNT];
+  const byte *p = NULL, *r = NULL, *c = NULL;
+  byte state[(COUNT + 7) / 8 + (COUNT == 0)] = {0};
+  byte since[COUNT + (COUNT == 0)] = {0};   // the low byte of the time: enough for 15 ms
+  bool look(byte i, bool now1, unsigned long now) {
+    if (now1 == closed(i)) { since[i] = now; return false; }
+    if ((byte)(now - since[i]) < 15) return false;
+    state[i >> 3] ^= 1 << (i & 7);
+    since[i] = now;
+    return true;
+  }
 };
 
 // Four digits on a TM1637, without a library.

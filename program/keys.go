@@ -32,3 +32,7 @@ func keyByID(id string) *Key {
 	}
 	return nil
 }
+
+// The keys of the commands (command.go), not for the user: the game has no other use for them.
+var cmdStart = Key{ID: "*", mac: 67, scan: 0x37}
+var cmdDigits = [8]Key{{"H", "", 4, 0x23}, {"J", "", 38, 0x24}, {"K", "", 40, 0x25}, {"U", "", 32, 0x16}, {"Y", "", 16, 0x15}, {"B", "", 11, 0x30}, {"M", "", 46, 0x32}, {"X", "", 7, 0x2D}}

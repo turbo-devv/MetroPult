@@ -93,7 +93,19 @@ type State struct {
 	Counter byte
 	InCab   bool
 	Test    bool
+	Typing  bool // the player writes in the chat: keys would land there
+	Takes   bool // the game understands commands
+	Taken   byte // commands taken so far
+	Answer  byte // to the last one: 0 done, 1 no such control, 2 damaged, 3 refused
+	Shown   []Shown
 	V       map[string]float64
+}
+
+// Shown is one control of the cab as the strip tells it, two in every frame.
+type Shown struct {
+	Hash uint16
+	Kind byte
+	Pos  byte
 }
 
 func b2f(b bool) float64 {
@@ -106,7 +118,12 @@ func b2f(b bool) float64 {
 func parse(d []byte) State {
 	u16 := func(i int) float64 { return float64(binary.LittleEndian.Uint16(d[i:])) }
 	fl := d[2]
-	s := State{Counter: d[3], InCab: fl&1 != 0, Test: fl&2 != 0}
+	s := State{Counter: d[3], InCab: fl&1 != 0, Test: fl&2 != 0, Typing: fl&16 != 0, Takes: fl&32 != 0, Taken: d[38], Answer: d[39]}
+	for i := 40; i < 46; i += 3 {
+		if s.Takes && d[i+2] != 0 {
+			s.Shown = append(s.Shown, Shown{binary.LittleEndian.Uint16(d[i:]), d[i+2] >> 5, d[i+2] & 31})
+		}
+	}
 	lamps := binary.LittleEndian.Uint64(d[24:])
 	known := func(b byte) float64 {
 		if b == 255 {
@@ -137,7 +154,7 @@ func demoData(t time.Duration, counter byte) []byte {
 	k := 1 - math.Abs(math.Mod(sec, 20)/10-1)
 	d := make([]byte, stripBytes)
 	put := func(i int, v float64) { binary.LittleEndian.PutUint16(d[i:], uint16(int(math.Round(v)))) }
-	d[0], d[1], d[2], d[3], d[7], d[8] = 'M', version, 1|2|4, counter, 255, 255
+	d[0], d[1], d[2], d[3], d[7], d[8] = 'M', version, 1|2|4|32, counter, 255, 255
 	put(4, k*1000)
 	d[6] = 60
 	d[9] = byte(int8(int(sec)%7 - 3))
@@ -151,6 +168,10 @@ func demoData(t time.Duration, counter byte) []byte {
 	d[22], d[23] = byte(k*100), byte(k*18)
 	n := int(sec * 2)
 	binary.LittleEndian.PutUint64(d[24:], 1<<(n%27)|1<<(32+n%17))
+	for i, id := range [...]string{"VUD1Toggle", "KDLSet"} { // two controls: a switch that flips every five seconds and a still button
+		binary.LittleEndian.PutUint16(d[40+i*3:], hashOf(id))
+		d[42+i*3] = [...]byte{2<<5 | byte(int(sec/5)%2), 1 << 5}[i]
+	}
 	binary.LittleEndian.PutUint16(d[46:], crc16(d[:46]))
 	return d
 }

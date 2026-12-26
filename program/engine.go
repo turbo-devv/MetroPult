@@ -5,7 +5,6 @@ import (
 	"image"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -67,13 +66,20 @@ type Engine struct {
 	fps     float64
 	out     Outputs
 	links   [2]LinkStatus // serial, udp
-	inputs  [2]uint64     // contacts of the desk by link
+	inputs  [2]Contacts   // contacts of the desk by link
 	synced  [2]bool       // the first report after a connection only tells where the switches stand
 	log     []LogLine
 	logN    int
 	logFile *os.File
 	kb      Keyboard
 	held    map[string]int
+	typing  sync.Mutex // one hand on the keyboard: a command is not to be mixed with other keys
+	cmds    []command
+	cab     map[uint16]control
+	moved   string // the control of the game that moved last, "" when none yet
+	movedN  int
+	touched int // the contact that closed last
+	touchN  int
 	quit    chan struct{}
 
 	sessions []Session
@@ -82,7 +88,7 @@ type Engine struct {
 }
 
 func newEngine(p Profile, kb Keyboard, logDir string) *Engine {
-	e := &Engine{p: p, kb: kb, held: map[string]int{}, quit: make(chan struct{}), status: "Запуск"}
+	e := &Engine{p: p, kb: kb, held: map[string]int{}, cab: map[uint16]control{}, touched: -1, quit: make(chan struct{}), status: "Запуск"}
 	if logDir != "" {
 		name := filepath.Join(logDir, "metropult.log")
 		if st, err := os.Stat(name); err == nil && st.Size() > 1<<20 {
@@ -162,6 +168,7 @@ func (e *Engine) start(open func(session string) (Capture, error), list func() [
 	go e.linkLoop(0)
 	go e.linkLoop(1)
 	go e.focusLoop()
+	go e.commandLoop()
 }
 
 func (e *Engine) stop() {
@@ -220,6 +227,7 @@ func (e *Engine) take(id string, picked bool) {
 	other := id != e.session
 	if other {
 		e.state, e.frames, e.bad, e.lost, e.fps = nil, 0, 0, 0, 0
+		e.cmds, e.cab = nil, map[uint16]control{}
 	}
 	e.session, e.picked = id, picked
 	e.mu.Unlock()
@@ -340,6 +348,7 @@ func (e *Engine) readLoop(open func(string) (Capture, error)) {
 			e.frames++
 			inSecond++
 		}
+		e.lookAtCab(&s, lastGood)
 		e.state, e.stateAt = &s, lastGood
 		if d := lastGood.Sub(second).Seconds(); d >= 1 {
 			e.fps = float64(inSecond) / d
@@ -417,7 +426,7 @@ func (e *Engine) dropLink(i int, l Link, err error) {
 	e.releaseAll()
 	e.mu.Lock()
 	e.links[i].OK, e.links[i].Text, e.links[i].Board = false, "Связь прервана", ""
-	e.inputs[i], e.synced[i] = 0, false
+	e.inputs[i], e.synced[i] = Contacts{}, false
 	e.mu.Unlock()
 	if err != nil {
 		e.logf(true, "%s: %v", l.Name(), err)
@@ -511,25 +520,37 @@ func (e *Engine) onLine(i int, line string) {
 		}
 		return
 	}
-	now, _ := strconv.ParseUint(a[0], 16, 64)
+	now, _ := parseContacts(a[0])
 	p, _ := e.profile()
 	e.mu.Lock()
 	was, synced := e.inputs[i], e.synced[i]
 	e.inputs[i], e.synced[i] = now, true
+	for n := 0; synced && n < nContacts; n++ {
+		if now.at(n) && !was.at(n) {
+			e.touched = n
+			e.touchN++
+		}
+	}
 	e.mu.Unlock()
 	if !synced || !p.KeysOn {
 		return
 	}
-	for n := 0; n < 64; n++ {
-		if (was^now)>>n&1 != 0 {
-			e.contact(&p, i, n, now>>n&1 != 0)
+	for n := 0; n < nContacts; n++ {
+		if was.at(n) != now.at(n) {
+			e.contact(&p, n, now.at(n))
 		}
 	}
 }
 
-func (e *Engine) contact(p *Profile, link, n int, down bool) {
+func (e *Engine) contact(p *Profile, n int, down bool) {
 	for _, in := range p.Inputs {
 		if in.N != n {
+			continue
+		}
+		if in.ID != "" {
+			if c, ok := in.command(down); ok {
+				e.order(c)
+			}
 			continue
 		}
 		switch in.Action {
@@ -541,10 +562,6 @@ func (e *Engine) contact(p *Profile, link, n int, down bool) {
 			}
 		case "change":
 			go e.tap(in.Key)
-		case "rev":
-			if down {
-				go e.turnReverser(link, n, in.To)
-			}
 		}
 	}
 }
@@ -565,6 +582,13 @@ func (e *Engine) press(id string, down bool) {
 	if down && n > 0 || !down && n != 1 {
 		return
 	}
+	if s := e.fresh(); down && s != nil && s.Typing {
+		e.mu.Lock()
+		e.held[id] = 0
+		e.mu.Unlock()
+		e.logf(true, "Клавиша %s не нажата: в игре открыт чат", id)
+		return
+	}
 	if down && !e.kb.GameInFront(e.current()) {
 		e.mu.Lock()
 		e.held[id] = 0
@@ -572,7 +596,10 @@ func (e *Engine) press(id string, down bool) {
 		e.logf(true, "Клавиша %s не нажата: окно игры не впереди", id)
 		return
 	}
-	if err := e.kb.Send(k, down); err != nil {
+	e.typing.Lock()
+	err := e.kb.Send(k, down)
+	e.typing.Unlock()
+	if err != nil {
 		e.logf(true, "Клавиша %s: %v", id, err)
 	}
 }
@@ -596,30 +623,6 @@ func (e *Engine) releaseAll() {
 	for _, id := range ids {
 		e.kb.Send(keyByID(id), false)
 	}
-}
-
-// turnReverser steps the reverser until the strip shows the wanted position, while the contact stays closed.
-func (e *Engine) turnReverser(link, n, to int) {
-	for try := 0; try < 8; try++ {
-		e.mu.Lock()
-		closed := e.inputs[link]>>n&1 != 0
-		e.mu.Unlock()
-		s := e.fresh()
-		if !closed || s == nil || !s.InCab {
-			return
-		}
-		at := int(s.V["rev"])
-		if at == to {
-			return
-		}
-		if at < to {
-			e.tap("0")
-		} else {
-			e.tap("9")
-		}
-		time.Sleep(440 * time.Millisecond)
-	}
-	e.logf(true, "Реверсор не повернулся: контроллер должен стоять в 0")
 }
 
 // a key must not stay pressed when the player goes to another window
@@ -658,6 +661,14 @@ type Snapshot struct {
 
 	Sessions []Session `json:"sessions"`
 	Session  string    `json:"session"`
+
+	Cab     []control `json:"cab"` // the controls of the cab, their positions are in Values under "sw:" + id
+	Takes   bool      `json:"takes"`
+	Waiting int       `json:"waiting"`
+	Moved   string    `json:"moved"`
+	MovedN  int       `json:"movedN"`
+	Touched int       `json:"touched"`
+	TouchN  int       `json:"touchN"`
 }
 
 func (e *Engine) snapshot() Snapshot {
@@ -665,13 +676,14 @@ func (e *Engine) snapshot() Snapshot {
 	s := e.fresh()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	r := Snapshot{Status: e.status, OK: e.statOK, Frames: e.frames, Bad: e.bad, Lost: e.lost, Out: e.out, Links: e.links, Inputs: []int{}, Keys: allowed, LogN: e.logN, Sessions: append([]Session{}, e.sessions...), Session: e.session}
+	r := Snapshot{Status: e.status, OK: e.statOK, Frames: e.frames, Bad: e.bad, Lost: e.lost, Out: e.out, Links: e.links, Inputs: []int{}, Keys: allowed, LogN: e.logN, Sessions: append([]Session{}, e.sessions...), Session: e.session,
+		Cab: e.cabList(), Waiting: len(e.cmds), Moved: e.moved, MovedN: e.movedN, Touched: e.touched, TouchN: e.touchN}
 	if s != nil {
-		r.InCab, r.Test, r.Values, r.FPS = s.InCab, s.Test, s.V, e.fps
+		r.InCab, r.Test, r.Values, r.FPS, r.Takes = s.InCab, s.Test, s.V, e.fps, s.Takes
 		r.Rect = fmt.Sprintf("%d, %d, %d x %d", e.rect.Min.X, e.rect.Min.Y, e.rect.Dx(), e.rect.Dy())
 	}
-	for i := 0; i < 64; i++ {
-		if (e.inputs[0]|e.inputs[1])>>i&1 != 0 {
+	for i := 0; i < nContacts; i++ {
+		if e.inputs[0].at(i) || e.inputs[1].at(i) {
 			r.Inputs = append(r.Inputs, i)
 		}
 	}

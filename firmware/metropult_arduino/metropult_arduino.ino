@@ -1,16 +1,41 @@
-// MetroPult для Arduino Uno, Nano, Mega, Leonardo, Micro. Связь по USB, 115200.
+// MetroPult для Arduino Uno, Nano, Mega, Due, Leonardo, Micro. Связь по USB, 115200.
 // Правьте только таблицы ниже. Порядок стрелок, ламп и контактов тот же, что в программе MetroPult.
 #include <Servo.h>
 #include "metropult.h"
 
-// Клавиши прямо с платы (USB HID). Работает только на Leonardo и Micro. 1: включить.
-// Тогда в программе MetroPult выключите "Нажимать клавиши".
+// Клавиши прямо с платы (USB HID). Работает на Leonardo, Micro и Due (на Due через разъём Native USB). 1: включить.
+// Тогда в программе MetroPult выключите "Управлять кабиной с пульта".
 #define HID_KEYS 0
+
+// Порт связи с программой. На Due: Serial это разъём Programming, SerialUSB это разъём Native.
+#define LINK Serial
 
 // Стрелки: тип и вывод. SERVO: сервопривод, PWM: вольтметр или миллиамперметр через резистор, NONE: нет.
 // lo и hi: крайние положения, для SERVO в микросекундах импульса, для PWM от 0 до 255.
+// Лампы 1, 2, 3...: светодиод через резистор на GND. Мощные лампы только через транзистор.
+// Контакты 0, 1, 2...: между выводом и GND, внешний резистор не нужен.
+// Цифровой указатель TM1637: выводы CLK и DIO, -1: нет.
 enum { NONE, SERVO, PWM };
 struct GaugePin { byte type, pin; int lo, hi; };
+
+#if defined(ARDUINO_ARCH_SAM) || defined(__AVR_ATmega2560__)
+// ---------------------------------------------------------------- Due и Mega
+// Due работает от 3,3 В: 5 В на любой вывод её сожжёт. Светодиоды на Due через 1 кОм: выводы слабее, чем у Mega.
+const GaugePin GAUGES[MP_GAUGES] = {
+  {SERVO, 2, 600, 2400},    // 1: скорость
+  {SERVO, 3, 600, 2400},    // 2: напорная магистраль
+  {SERVO, 4, 600, 2400},    // 3: тормозная магистраль
+  {SERVO, 5, 600, 2400},    // 4: тормозные цилиндры
+  {PWM, 6, 0, 255},         // 5: ток двигателей
+  {PWM, 7, 0, 255},         // 6: контактный рельс
+  {PWM, 8, 0, 255},         // 7: батарея
+  {PWM, 9, 0, 255},         // 8
+};
+const byte LAMPS[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41};
+const byte CONTACTS[] = {A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
+const int DISPLAY_CLK = 11, DISPLAY_DIO = 12;
+#else
+// ---------------------------------------------------------------- Uno, Nano, Leonardo, Micro
 const GaugePin GAUGES[MP_GAUGES] = {
   {SERVO, 9, 600, 2400},    // 1: скорость
   {SERVO, 10, 600, 2400},   // 2: напорная магистраль
@@ -18,29 +43,34 @@ const GaugePin GAUGES[MP_GAUGES] = {
   {PWM, 6, 0, 255},         // 4: тормозные цилиндры
   {NONE, 0, 0, 0}, {NONE, 0, 0, 0}, {NONE, 0, 0, 0}, {NONE, 0, 0, 0},
 };
-
-// Лампы 1, 2, 3...: светодиод через резистор 220-470 Ом на GND. Мощные лампы только через транзистор.
 const byte LAMPS[] = {2, 3, 4, 7, 8};
-
-// Контакты 0, 1, 2...: между выводом и GND, внешний резистор не нужен.
 const byte CONTACTS[] = {A0, A1, A2, A3, A4, A5};
-
-// Цифровой указатель TM1637: выводы CLK и DIO, -1: нет.
 const int DISPLAY_CLK = 11, DISPLAY_DIO = 12;
+#endif
 
-const byte N_LAMPS = sizeof(LAMPS), N_CONTACTS = sizeof(CONTACTS);
+// Матрица, если выводов не хватает: ряды и столбцы. 8 рядов и 8 столбцов это 64 контакта на 16 выводах.
+// У каждого контакта матрицы свой диод 1N4148, полоской к ряду. Номера матрицы идут после обычных контактов.
+const byte MATRIX_ROWS[] = {};
+const byte MATRIX_COLS[] = {};
+
+const byte N_LAMPS = sizeof(LAMPS), N_CONTACTS = sizeof(CONTACTS) + sizeof(MATRIX_ROWS) * sizeof(MATRIX_COLS);
 
 #if HID_KEYS
 #include <Keyboard.h>
-// Клавиша каждого контакта. hold: держать, пока контакт замкнут, иначе одно короткое нажатие.
+// Клавиша каждого контакта. hold: держать, пока контакт замкнут, иначе одно короткое нажатие. 0: контакт без клавиши.
 struct KeyOf { uint8_t key; bool hold; };
 const KeyOf KEYS[N_CONTACTS] = {{'4', false}, {'1', false}, {'2', false}, {'3', false}, {' ', true}, {'l', true}};
 #endif
 
 MpReader reader;
-MpContacts<N_CONTACTS> contacts;
+MpContacts<sizeof(CONTACTS), sizeof(MATRIX_ROWS), sizeof(MATRIX_COLS)> contacts;
 MpDisplay display;
 Servo servos[MP_GAUGES];
+#if defined(ARDUINO_ARCH_SAM)
+#define BOARD "H,1,Arduino Due"
+#else
+#define BOARD "H,1,Arduino"
+#endif
 unsigned long lastData = 0, lastReport = 0;
 bool dark = true;
 
@@ -51,18 +81,18 @@ void show(const MpData &d) {
     if (g.type == SERVO) servos[i].writeMicroseconds(v);
     if (g.type == PWM) analogWrite(g.pin, v);
   }
-  for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], d.lamps >> i & 1);
+  for (byte i = 0; i < N_LAMPS; i++) digitalWrite(LAMPS[i], MP_LAMP(d, i) ? HIGH : LOW);
   display.show(d.number);
 }
 
 void setup() {
-  Serial.begin(115200);
+  LINK.begin(115200);
   for (byte i = 0; i < MP_GAUGES; i++) {
     if (GAUGES[i].type == SERVO) servos[i].attach(GAUGES[i].pin);
     if (GAUGES[i].type == PWM) pinMode(GAUGES[i].pin, OUTPUT);
   }
   for (byte i = 0; i < N_LAMPS; i++) pinMode(LAMPS[i], OUTPUT);
-  contacts.begin(CONTACTS);
+  contacts.begin(CONTACTS, MATRIX_ROWS, MATRIX_COLS);
   display.begin(DISPLAY_CLK, DISPLAY_DIO);
 #if HID_KEYS
   Keyboard.begin();
@@ -72,16 +102,16 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
-  char out[24];
-  while (Serial.available()) {
-    char what = reader.feed(Serial.read());
+  char out[MP_LINE];
+  while (LINK.available()) {
+    char what = reader.feed(LINK.read());
     if (what == 'P') {
       lastData = now;
       dark = false;
       show(reader.data);
     } else if (what == 'Q') {
-      mpSeal(out, "H,1,Arduino");
-      Serial.print(out);
+      mpSeal(out, BOARD);
+      LINK.print(out);
     }
   }
   if (!dark && now - lastData > 1000) {   // программа молчит: всё гаснет
@@ -90,11 +120,12 @@ void loop() {
     show(reader.data);
   }
 #if HID_KEYS
-  uint32_t was = contacts.state;
+  static bool was[N_CONTACTS + 1];
   if (contacts.step(now)) {
     for (byte i = 0; i < N_CONTACTS; i++) {
-      if (((was ^ contacts.state) >> i & 1) == 0) continue;
-      bool closed = contacts.state >> i & 1;
+      bool closed = contacts.closed(i);
+      if (closed == was[i] || !KEYS[i].key) continue;
+      was[i] = closed;
       if (KEYS[i].hold) {
         if (closed) Keyboard.press(KEYS[i].key); else Keyboard.release(KEYS[i].key);
       } else if (closed) {
@@ -108,7 +139,7 @@ void loop() {
   if (contacts.step(now) || now - lastReport >= 250) {
     lastReport = now;
     contacts.report(out);
-    Serial.print(out);
+    LINK.print(out);
   }
 #endif
 }

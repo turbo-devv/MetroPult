@@ -10,13 +10,16 @@ import (
 	"strings"
 )
 
-// Input says what one contact of the desk does. Action: "hold" (key down while closed), "tap" (one press on closing),
-// "change" (one press on every change, for a toggle switch), "rev" (turns the reverser to To by reading it back).
+// Input says what one contact of the desk does.
+// With a control of the cab (ID): "follow" (closed = on or pressed, open = off or let go), "inverse" (the other way round),
+// "flip" (every closing flips it), "pos" (closing puts it to position To), "up" and "down" (closing turns it by one).
+// With a key: "hold" (key down while closed), "tap" (one press on closing), "change" (one press on every change).
 type Input struct {
 	N      int    `json:"n"`
 	Action string `json:"action"`
 	Key    string `json:"key"`
 	To     int    `json:"to"`
+	ID     string `json:"id,omitempty"`
 }
 
 type Profile struct {
@@ -33,6 +36,7 @@ type Profile struct {
 	UDPPort  int      `json:"udpPort"`
 	KeysOn   bool     `json:"keysOn"`
 	Inputs   []Input  `json:"inputs"`
+	Train    string   `json:"train"` // whose controls the window lists while the player is not in a cab
 }
 
 func defaultProfile() Profile {
@@ -46,12 +50,13 @@ func defaultProfile() Profile {
 			"ARS_OCh", "ARS_0", "ARS_40", "ARS_60", "ARS_70", "ARS_80", "L_LSD", "L_RP",
 			"L_LSN", "GreenRPLight", "L_LhRK", "L_LKT", "L_LKVD", "L_LST", "L_LVD", "L_LN", "L_LRS", "PneumoLight", "ring",
 		},
+		Train: "81-717",
 		Inputs: []Input{
-			{N: 0, Action: "tap", Key: "4"}, {N: 1, Action: "tap", Key: "1"}, {N: 2, Action: "tap", Key: "2"}, {N: 3, Action: "tap", Key: "3"},
-			{N: 4, Action: "tap", Key: "5"}, {N: 5, Action: "tap", Key: "6"}, {N: 6, Action: "tap", Key: "7"},
-			{N: 7, Action: "rev", To: 1}, {N: 8, Action: "rev", To: 0}, {N: 9, Action: "rev", To: -1},
-			{N: 10, Action: "hold", Key: "Space"}, {N: 11, Action: "hold", Key: "L"}, {N: 12, Action: "hold", Key: "A"}, {N: 13, Action: "hold", Key: "D"},
-			{N: 14, Action: "tap", Key: "V"}, {N: 15, Action: "hold", Key: "G"},
+			{N: 0, Action: "pos", ID: "KV", To: 3}, {N: 1, Action: "pos", ID: "KV", To: 4}, {N: 2, Action: "pos", ID: "KV", To: 5}, {N: 3, Action: "pos", ID: "KV", To: 6},
+			{N: 4, Action: "pos", ID: "KV", To: 2}, {N: 5, Action: "pos", ID: "KV", To: 1}, {N: 6, Action: "pos", ID: "KV", To: 0},
+			{N: 7, Action: "pos", ID: "REV", To: 2}, {N: 8, Action: "pos", ID: "REV", To: 1}, {N: 9, Action: "pos", ID: "REV", To: 0},
+			{N: 10, Action: "follow", ID: "KVTSet"}, {N: 11, Action: "hold", Key: "L"}, {N: 12, Action: "follow", ID: "KDLSet"}, {N: 13, Action: "follow", ID: "KDPSet"},
+			{N: 14, Action: "follow", ID: "VUD1Toggle"}, {N: 15, Action: "follow", ID: "VozvratRPSet"},
 		},
 	}
 	p.normalize()
@@ -78,6 +83,14 @@ func (p *Profile) normalize() {
 	}
 	if p.Inputs == nil {
 		p.Inputs = []Input{}
+	}
+	if p.Train == "" {
+		p.Train = "81-717"
+	}
+	for i := range p.Inputs { // the reverser of version 1.0
+		if in := &p.Inputs[i]; in.Action == "rev" {
+			*in = Input{N: in.N, Action: "pos", ID: "REV", To: in.To + 1}
+		}
 	}
 }
 

@@ -27,6 +27,7 @@ func main() {
 	list := flag.Bool("list", false, "показать открытые сессии Roblox и выйти")
 	secs := flag.Int("seconds", 10, "сколько секунд читать с -read")
 	serve := flag.Bool("serve", false, "без своего окна: напечатать адрес страницы")
+	demo := flag.Bool("demo", false, "показать проверочный сигнал вместо игры")
 	flag.Parse()
 	if *list {
 		for _, s := range listSessions() {
@@ -58,7 +59,12 @@ func main() {
 		st.setLast(p.Name)
 	}
 	e := newEngine(p, newKeyboard(), filepath.Dir(st.dir))
-	e.start(openCapture, listSessions)
+	if *demo {
+		e.choose("demo")
+		e.start(openCapture, nil)
+	} else {
+		e.start(openCapture, listSessions)
+	}
 	onQuit = e.stop
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -128,7 +134,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(b)
 	case "GET /config":
 		p, _ := s.e.profile()
-		reply(map[string]any{"profile": p, "profiles": s.st.list(), "defs": defs, "keys": keys, "ports": serialPorts(),
+		reply(map[string]any{"profile": p, "profiles": s.st.list(), "defs": defs, "keys": keys, "controls": catalog.Controls, "trains": catalog.Trains, "ports": serialPorts(),
 			"screen": screenAllowed(), "os": runtime.GOOS, "dir": filepath.Dir(s.st.dir)})
 	case "POST /profile":
 		var p Profile
@@ -173,6 +179,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.Error(w, "эта сессия уже закрыта", http.StatusBadRequest)
+	case "POST /align":
+		s.e.align()
+		reply("ok")
 	case "POST /ask":
 		if name == "screen" {
 			askScreen()
