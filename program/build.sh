@@ -3,7 +3,7 @@
 set -e
 cd ${0:A:h}
 export MACOSX_DEPLOYMENT_TARGET=14.0
-V=${VERSION:-1.1}; V=${V#v}
+V=${VERSION:-1.0}; V=${V#v}
 A=dist/MetroPult.app/Contents
 rm -rf dist/MetroPult.app
 mkdir -p $A/MacOS

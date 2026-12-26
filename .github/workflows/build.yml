@@ -19,7 +19,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fw" && zsh firmware/test/build.sh "$RUNNER_TEMP/fw"
           cd program && METROPULT_FW="$RUNNER_TEMP/fw" go test -v .
       - name: Build
-        env: { VERSION: "${{ github.ref_type == 'tag' && github.ref_name || '1.1' }}" }
+        env: { VERSION: "${{ github.ref_type == 'tag' && github.ref_name || '1.0' }}" }
         run: |
           zsh program/build.sh
           mkdir out && cd program/dist

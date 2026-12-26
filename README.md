@@ -104,7 +104,7 @@ mkdir -p /tmp/mpfw && zsh firmware/test/build.sh /tmp/mpfw && cd program && METR
 arduino-cli compile -b arduino:avr:uno firmware/metropult_arduino
 ```
 
-GitHub собирает и проверяет всё сам при каждом изменении. Новый выпуск: метка вида `v1.2`.
+GitHub собирает и проверяет всё сам при каждом изменении. Новый выпуск: метка вида `v1.1`.
 
 ## Лицензия
 
